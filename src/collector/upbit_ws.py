@@ -2,6 +2,8 @@
 import asyncio
 import json
 from datetime import datetime, timezone
+from src.db.mapper import map_trade_data
+from src.db.repository import save_trade
 
 import websockets
 
@@ -117,6 +119,19 @@ async def main():
                         continue
 
                     data["collected_at"] = collected_at.isoformat()
+                    
+                    # Upbit 데이터를 PostgreSQL 저장 형식으로 변환
+                    trade_data = map_trade_data(data)
+
+                    # PostgreSQL RAW 테이블에 저장
+                    inserted = save_trade(trade_data)
+
+                    if inserted == 1:
+                        print("[DB] Trade data saved successfully")
+                    else:
+                        print("[DB] Duplicate trade skipped")
+
+
 
                     print(
                         f"Market: {data['code']} | "
