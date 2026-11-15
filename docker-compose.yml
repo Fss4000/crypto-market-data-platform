@@ -6,9 +6,9 @@ services:
     restart: unless-stopped
 
     environment:
-      POSTGRES_USER: crypto_user
-      POSTGRES_PASSWORD: crypto_password
-      POSTGRES_DB: crypto_market
+      POSTGRES_USER: ${CRYPTO_DB_USER}
+      POSTGRES_PASSWORD: ${CRYPTO_DB_PASSWORD}
+      POSTGRES_DB: ${CRYPTO_DB_NAME}
 
     ports:
       - "5432:5432"
@@ -17,7 +17,7 @@ services:
       - postgres_data:/var/lib/postgresql/data
 
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U crypto_user -d crypto_market"]
+      test: ["CMD-SHELL", "pg_isready -U ${CRYPTO_DB_USER} -d ${CRYPTO_DB_NAME}"]
       interval: 10s
       timeout: 5s
       retries: 5
