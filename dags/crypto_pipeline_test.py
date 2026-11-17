@@ -1,8 +1,6 @@
-
-from datetime import datetime
-
-
 import os
+from datetime import timedelta
+
 import pendulum
 import psycopg2
 
@@ -16,6 +14,12 @@ DB_CONFIG = {
     "dbname": os.getenv("CRYPTO_DB_NAME"),
     "user": os.getenv("CRYPTO_DB_USER"),
     "password": os.getenv("CRYPTO_DB_PASSWORD"),
+}
+
+DEFAULT_ARGS = {
+    "owner": "data-engineering",
+    "retries": 2,
+    "retry_delay": timedelta(minutes=1),
 }
 
 
@@ -40,31 +44,115 @@ def check_raw_data():
 
 
 def load_staging():
-    """RAW 데이터를 STAGING 테이블에 적재한다."""
+    """마켓별 워터마크를 이용해 RAW 데이터를 증분 적재한다."""
     conn = psycopg2.connect(**DB_CONFIG)
 
     try:
         with conn.cursor() as cursor:
+
+            # 처리 대상 마켓 조회
             cursor.execute("""
-                INSERT INTO stg_crypto_trade (
-                    market_code, sequential_id, trade_timestamp,
-                    trade_datetime, trade_price, trade_volume,
-                    ask_bid, collected_at, transformed_at
-                )
-                SELECT
-                    market_code, sequential_id, trade_timestamp,
-                    TO_TIMESTAMP(trade_timestamp / 1000.0),
-                    trade_price, trade_volume, ask_bid,
-                    collected_at, NOW()
+                SELECT DISTINCT market_code
                 FROM raw_crypto_trade
-                ON CONFLICT (market_code, sequential_id)
-                DO NOTHING
+                ORDER BY market_code
             """)
+            markets = [row[0] for row in cursor.fetchall()]
 
-            inserted_count = cursor.rowcount
+            total_inserted = 0
 
+            for market_code in markets:
+
+                # 워터마크 초기화
+                cursor.execute("""
+                    INSERT INTO etl_watermark (
+                        pipeline_name,
+                        market_code
+                    )
+                    VALUES ('raw_to_staging', %s)
+                    ON CONFLICT (pipeline_name, market_code)
+                    DO NOTHING
+                """, (market_code,))
+
+                # 현재 워터마크 조회 및 행 잠금
+                cursor.execute("""
+                    SELECT last_collected_at
+                    FROM etl_watermark
+                    WHERE pipeline_name = 'raw_to_staging'
+                      AND market_code = %s
+                    FOR UPDATE
+                """, (market_code,))
+
+                last_collected_at = cursor.fetchone()[0]
+
+                # 워터마크가 있으면 5분 전부터 재조회
+                cursor.execute("""
+                    INSERT INTO stg_crypto_trade (
+                        market_code,
+                        sequential_id,
+                        trade_timestamp,
+                        trade_datetime,
+                        trade_price,
+                        trade_volume,
+                        ask_bid,
+                        collected_at,
+                        transformed_at
+                    )
+                    SELECT
+                        market_code,
+                        sequential_id,
+                        trade_timestamp,
+                        TO_TIMESTAMP(trade_timestamp / 1000.0),
+                        trade_price,
+                        trade_volume,
+                        ask_bid,
+                        collected_at,
+                        NOW()
+                    FROM raw_crypto_trade
+                    WHERE market_code = %s
+                      AND (
+                          %s::TIMESTAMPTZ IS NULL
+                          OR collected_at >= %s::TIMESTAMPTZ - INTERVAL '5 minutes'
+                      )
+                    ON CONFLICT (market_code, sequential_id)
+                    DO NOTHING
+                """, (
+                    market_code,
+                    last_collected_at,
+                    last_collected_at
+                ))
+
+                inserted_count = cursor.rowcount
+                total_inserted += inserted_count
+
+                # 해당 마켓의 마지막 수집 시각 조회
+                cursor.execute("""
+                    SELECT MAX(collected_at)
+                    FROM raw_crypto_trade
+                    WHERE market_code = %s
+                """, (market_code,))
+
+                max_collected_at = cursor.fetchone()[0]
+
+                # 워터마크 갱신
+                cursor.execute("""
+                    UPDATE etl_watermark
+                    SET last_collected_at = %s,
+                        updated_at = NOW()
+                    WHERE pipeline_name = 'raw_to_staging'
+                      AND market_code = %s
+                """, (max_collected_at, market_code))
+
+                print(
+                    f"[{market_code}] "
+                    f"Inserted rows: {inserted_count}, "
+                    f"Previous watermark: {last_collected_at}, "
+                    f"New watermark: {max_collected_at}"
+                )
+
+        # 적재와 워터마크 갱신을 함께 커밋
         conn.commit()
-        print(f"STAGING inserted rows: {inserted_count}")
+
+        print(f"Total STAGING inserted rows: {total_inserted}")
 
     except Exception:
         conn.rollback()
@@ -106,7 +194,8 @@ def validate_staging():
 
 with DAG(
     dag_id="crypto_pipeline_test",
-    description="RAW to STAGING data pipeline",
+    description="Incremental RAW to STAGING pipeline",
+    default_args=DEFAULT_ARGS,
     start_date=pendulum.datetime(
         2026, 11, 15, tz="Asia/Seoul"
     ),
