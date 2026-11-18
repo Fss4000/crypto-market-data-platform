@@ -33,6 +33,7 @@ services:
       - ./dags:/opt/airflow/dags
       - ./logs:/opt/airflow/logs
       - ./plugins:/opt/airflow/plugins
+      - ./sql:/opt/airflow/sql
     command: >
       bash -c "airflow db migrate &&
       airflow users create

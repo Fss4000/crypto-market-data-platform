@@ -192,6 +192,52 @@ def validate_staging():
         conn.close()
 
 
+def load_mart_1m():
+    """STAGING 데이터를 1분봉 OHLCV로 집계한다."""
+    conn = psycopg2.connect(**DB_CONFIG)
+
+    try:
+        with conn.cursor() as cursor:
+            with open("/opt/airflow/sql/06_load_mart_1m.sql", "r", encoding="utf-8") as file:
+                sql = file.read()
+
+            cursor.execute(sql)
+            affected_rows = cursor.rowcount
+
+        conn.commit()
+        print(f"1-minute candles inserted or updated: {affected_rows}")
+
+    except Exception:
+        conn.rollback()
+        raise
+
+    finally:
+        conn.close()
+
+
+def load_mart_5m():
+    """1분봉 데이터를 5분봉 OHLCV로 집계한다."""
+    conn = psycopg2.connect(**DB_CONFIG)
+
+    try:
+        with conn.cursor() as cursor:
+            with open("/opt/airflow/sql/08_load_mart_5m.sql", "r", encoding="utf-8") as file:
+                sql = file.read()
+
+            cursor.execute(sql)
+            affected_rows = cursor.rowcount
+
+        conn.commit()
+        print(f"5-minute candles inserted or updated: {affected_rows}")
+
+    except Exception:
+        conn.rollback()
+        raise
+
+    finally:
+        conn.close()
+
+
 with DAG(
     dag_id="crypto_pipeline_test",
     description="Incremental RAW to STAGING pipeline",
@@ -220,3 +266,15 @@ with DAG(
     )
 
     raw_check >> staging_load >> staging_validate
+
+    mart_1m = PythonOperator(
+        task_id="load_mart_1m",
+        python_callable=load_mart_1m,
+    )
+
+    mart_5m = PythonOperator(
+        task_id="load_mart_5m",
+        python_callable=load_mart_5m,
+    )
+
+    raw_check >> staging_load >> staging_validate >> mart_1m >> mart_5m
