@@ -1,0 +1,8 @@
+
+FROM apache/airflow:2.10.5-python3.10
+
+USER airflow
+
+RUN pip install --no-cache-dir \
+    aiohttp==3.14.5 \
+    python-dotenv==1.2.4
