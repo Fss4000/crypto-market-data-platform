@@ -1,3 +1,4 @@
+
 import os
 from datetime import timedelta
 
@@ -8,6 +9,8 @@ from airflow import DAG
 from airflow.operators.python import PythonOperator
 
 
+# PostgreSQL 접속 정보
+# Docker Compose 내부에서 postgres 서비스 이름으로 접근
 DB_CONFIG = {
     "host": "postgres",
     "port": 5432,
@@ -16,6 +19,8 @@ DB_CONFIG = {
     "password": os.getenv("CRYPTO_DB_PASSWORD"),
 }
 
+
+# 모든 Task에 공통으로 적용할 기본 설정
 DEFAULT_ARGS = {
     "owner": "data-engineering",
     "retries": 2,
@@ -24,7 +29,8 @@ DEFAULT_ARGS = {
 
 
 def check_raw_data():
-    """RAW 테이블의 데이터 건수를 확인한다."""
+    """RAW 테이블에 수집된 데이터가 존재하는지 확인한다."""
+
     conn = psycopg2.connect(**DB_CONFIG)
 
     try:
@@ -36,6 +42,7 @@ def check_raw_data():
 
         print(f"RAW trade count: {count}")
 
+        # RAW 데이터가 없으면 이후 ETL을 진행하지 않는다.
         if count == 0:
             raise ValueError("RAW table is empty")
 
@@ -45,24 +52,26 @@ def check_raw_data():
 
 def load_staging():
     """마켓별 워터마크를 이용해 RAW 데이터를 증분 적재한다."""
+
     conn = psycopg2.connect(**DB_CONFIG)
 
     try:
         with conn.cursor() as cursor:
 
-            # 처리 대상 마켓 조회
+            # RAW 테이블에 존재하는 마켓 목록 조회
             cursor.execute("""
                 SELECT DISTINCT market_code
                 FROM raw_crypto_trade
                 ORDER BY market_code
             """)
-            markets = [row[0] for row in cursor.fetchall()]
 
+            markets = [row[0] for row in cursor.fetchall()]
             total_inserted = 0
 
+            # 마켓별로 독립적인 증분 적재 수행
             for market_code in markets:
 
-                # 워터마크 초기화
+                # 해당 마켓의 워터마크가 없으면 초기 생성
                 cursor.execute("""
                     INSERT INTO etl_watermark (
                         pipeline_name,
@@ -73,7 +82,8 @@ def load_staging():
                     DO NOTHING
                 """, (market_code,))
 
-                # 현재 워터마크 조회 및 행 잠금
+                # 마지막 처리 시각 조회
+                # FOR UPDATE로 해당 워터마크 행을 잠근다.
                 cursor.execute("""
                     SELECT last_collected_at
                     FROM etl_watermark
@@ -84,7 +94,9 @@ def load_staging():
 
                 last_collected_at = cursor.fetchone()[0]
 
-                # 워터마크가 있으면 5분 전부터 재조회
+                # 마지막 처리 시각부터 5분 전까지 겹치는 구간을 재조회
+                # 늦게 도착한 데이터도 일부 반영하기 위한 중복 조회 구간
+                # 중복 데이터는 PK와 ON CONFLICT로 방지
                 cursor.execute("""
                     INSERT INTO stg_crypto_trade (
                         market_code,
@@ -111,7 +123,8 @@ def load_staging():
                     WHERE market_code = %s
                       AND (
                           %s::TIMESTAMPTZ IS NULL
-                          OR collected_at >= %s::TIMESTAMPTZ - INTERVAL '5 minutes'
+                          OR collected_at >= %s::TIMESTAMPTZ
+                              - INTERVAL '5 minutes'
                       )
                     ON CONFLICT (market_code, sequential_id)
                     DO NOTHING
@@ -124,7 +137,7 @@ def load_staging():
                 inserted_count = cursor.rowcount
                 total_inserted += inserted_count
 
-                # 해당 마켓의 마지막 수집 시각 조회
+                # 해당 마켓의 가장 최근 수집 시각 조회
                 cursor.execute("""
                     SELECT MAX(collected_at)
                     FROM raw_crypto_trade
@@ -149,12 +162,13 @@ def load_staging():
                     f"New watermark: {max_collected_at}"
                 )
 
-        # 적재와 워터마크 갱신을 함께 커밋
+        # STAGING 적재와 워터마크 갱신을 함께 커밋
         conn.commit()
 
         print(f"Total STAGING inserted rows: {total_inserted}")
 
     except Exception:
+        # 오류 발생 시 트랜잭션 전체 롤백
         conn.rollback()
         raise
 
@@ -164,10 +178,13 @@ def load_staging():
 
 def validate_staging():
     """STAGING 데이터의 기본 품질을 검증한다."""
+
     conn = psycopg2.connect(**DB_CONFIG)
 
     try:
         with conn.cursor() as cursor:
+
+            # 가격, 거래량, 매수·매도 구분값 검증
             cursor.execute("""
                 SELECT COUNT(*)
                 FROM stg_crypto_trade
@@ -183,6 +200,7 @@ def validate_staging():
 
         print(f"Invalid rows: {invalid_count}")
 
+        # 유효하지 않은 데이터가 있으면 DAG 실패 처리
         if invalid_count > 0:
             raise ValueError(
                 f"Data quality check failed: {invalid_count} invalid rows"
@@ -194,11 +212,18 @@ def validate_staging():
 
 def load_mart_1m():
     """STAGING 데이터를 1분봉 OHLCV로 집계한다."""
+
     conn = psycopg2.connect(**DB_CONFIG)
 
     try:
         with conn.cursor() as cursor:
-            with open("/opt/airflow/sql/06_load_mart_1m.sql", "r", encoding="utf-8") as file:
+
+            # 별도 SQL 파일에 정의한 1분봉 집계 쿼리 실행
+            with open(
+                "/opt/airflow/sql/06_load_mart_1m.sql",
+                "r",
+                encoding="utf-8"
+            ) as file:
                 sql = file.read()
 
             cursor.execute(sql)
@@ -216,12 +241,19 @@ def load_mart_1m():
 
 
 def load_mart_5m():
-    """1분봉 데이터를 5분봉 OHLCV로 집계한다."""
+    """1분봉 데이터를 기반으로 5분봉 OHLCV를 집계한다."""
+
     conn = psycopg2.connect(**DB_CONFIG)
 
     try:
         with conn.cursor() as cursor:
-            with open("/opt/airflow/sql/08_load_mart_5m.sql", "r", encoding="utf-8") as file:
+
+            # 별도 SQL 파일에 정의한 5분봉 집계 쿼리 실행
+            with open(
+                "/opt/airflow/sql/08_load_mart_5m.sql",
+                "r",
+                encoding="utf-8"
+            ) as file:
                 sql = file.read()
 
             cursor.execute(sql)
@@ -238,43 +270,58 @@ def load_mart_5m():
         conn.close()
 
 
+# 메인 ETL DAG 정의
 with DAG(
     dag_id="crypto_pipeline_test",
     description="Incremental RAW to STAGING pipeline",
     default_args=DEFAULT_ARGS,
+
+    # DAG 시작 기준 날짜
     start_date=pendulum.datetime(
         2026, 11, 15, tz="Asia/Seoul"
     ),
+
+    # 별도 스케줄 없이 REST DAG의 Trigger로 실행
     schedule=None,
+
+    # 과거 실행분을 자동으로 따라잡지 않음
     catchup=False,
+
+    # 메인 ETL DAG 동시 실행은 최대 1개
+    max_active_runs=1,
+
     tags=["crypto", "pipeline"],
 ) as dag:
 
+    # Task 1: RAW 데이터 존재 여부 확인
     raw_check = PythonOperator(
         task_id="check_raw_data",
         python_callable=check_raw_data,
     )
 
+    # Task 2: RAW → STAGING 증분 적재
     staging_load = PythonOperator(
         task_id="load_staging",
         python_callable=load_staging,
     )
 
+    # Task 3: STAGING 데이터 품질 검증
     staging_validate = PythonOperator(
         task_id="validate_staging",
         python_callable=validate_staging,
     )
 
-    raw_check >> staging_load >> staging_validate
-
+    # Task 4: STAGING → MART 1분봉 집계
     mart_1m = PythonOperator(
         task_id="load_mart_1m",
         python_callable=load_mart_1m,
     )
 
+    # Task 5: MART 1분봉 → MART 5분봉 집계
     mart_5m = PythonOperator(
         task_id="load_mart_5m",
         python_callable=load_mart_5m,
     )
 
+    # 전체 ETL 실행 순서 정의
     raw_check >> staging_load >> staging_validate >> mart_1m >> mart_5m
