@@ -124,12 +124,8 @@ async def main():
                     trade_data = map_trade_data(data)
 
                     # PostgreSQL RAW 테이블에 저장
-                    inserted = save_trade(trade_data)
-
-                    if inserted == 1:
-                        print("[DB] Trade data saved successfully")
-                    else:
-                        print("[DB] Duplicate trade skipped")
+                    # DB 장애가 발생하면 저장 성공까지 재시도
+                    inserted = await save_trade_with_retry(trade_data)
 
 
 
@@ -155,7 +151,37 @@ async def main():
         await asyncio.sleep(3)
 
 
+# ============================================================
+# 3. PostgreSQL 저장 재시도 함수
+# ============================================================
 
+async def save_trade_with_retry(trade_data):
+    """
+    PostgreSQL 저장 실패 시 재시도
+    DB 저장이 성공할 때까지 대기
+    """
+
+    retry_delay = 1
+    max_retry_delay = 30
+
+    while True:
+        try:
+            inserted = save_trade(trade_data)
+
+            if inserted == 1:
+                print("[DB] Trade data saved successfully")
+            else:
+                print("[DB] Duplicate trade skipped")
+
+            return inserted
+
+        except Exception as e:
+            print(f"[DB ERROR] {type(e).__name__}: {e}")
+            print(f"[DB] Retrying in {retry_delay} seconds...")
+
+            await asyncio.sleep(retry_delay)
+
+            retry_delay = min(retry_delay * 2, max_retry_delay)
 
 # ============================================================
 # 6. 프로그램 실행 진입점
