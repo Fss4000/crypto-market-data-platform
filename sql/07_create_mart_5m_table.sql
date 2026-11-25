@@ -8,7 +8,8 @@ CREATE TABLE IF NOT EXISTS mart_crypto_ohlcv_5m (
     close NUMERIC(30, 12) NOT NULL,
     volume NUMERIC(30, 12) NOT NULL,
 
-    trade_count BIGINT NOT NULL,
+    -- REST 보정으로 생성된 캔들은 체결 건수를 알 수 없으므로 NULL 허용
+    trade_count BIGINT,
 
     created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
     updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -28,5 +29,5 @@ CREATE TABLE IF NOT EXISTS mart_crypto_ohlcv_5m (
         CHECK (volume >= 0),
 
     CONSTRAINT chk_ohlcv_5m_trade_count
-        CHECK (trade_count > 0)
+        CHECK (trade_count >= 0)
 );
