@@ -107,7 +107,7 @@ col2.metric(
 
 col3.metric(
     "체결 건수",
-    f"{int(latest['trade_count']):,}",
+    f"{int(latest['trade_count']):,}" if pd.notna(latest["trade_count"]) else "N/A",
 )
 
 col4.metric(

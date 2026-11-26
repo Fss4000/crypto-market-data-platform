@@ -193,66 +193,85 @@ crypto-market-data-platform/
 | `requirements.txt` | Python dependencies |
 | `.env.example` | Example environment variables |
 
+
 ## 5. Run the Platform
 
-### 5.1 Configure Environment Variables
+### 5.1 Environment Configuration
 
-Copy the example environment file and update the values.
+Create a `.env` file in the project root based on `.env.example`.
 
-```bash
-cp .env.example .env
-```
+Configure the following environment variables:
 
-### 5.2 Install Python Dependencies
+- PostgreSQL database credentials
+- Airflow metadata database credentials
+- Airflow administrator credentials
 
-Create and activate a virtual environment, then install dependencies.
+Do not commit the `.env` file to version control.
 
-```bash
-python -m venv .venv
-source .venv/Scripts/activate
-pip install -r requirements.txt
-```
+### 5.2 Start All Services
 
-### 5.3 Start PostgreSQL and Airflow
-
-Start the PostgreSQL and Airflow services using Docker Compose.
+Start PostgreSQL, Airflow, and Streamlit using Docker Compose.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.airflow.yml up -d --build
 ```
 
-Check running containers.
+### 5.3 Check Container Status
+
+Check whether all containers are running.
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.airflow.yml ps
 ```
 
-### 5.4 Access Services
+### 5.4 Access the Services
 
-- Airflow: http://localhost:8081
-- Streamlit Dashboard: http://localhost:8501
+| Service | URL | Description |
+|---|---|---|
+| Airflow | http://localhost:8081 | ETL workflow orchestration |
+| Streamlit | http://localhost:8501 | Crypto market dashboard |
+| PostgreSQL | localhost:5432 | Market data storage |
 
-### 5.5 Run the WebSocket Collector
+### 5.5 View Container Logs
 
-Run the WebSocket collector locally.
+Check logs for individual services.
 
 ```bash
-python -m src.collector.upbit_ws
+docker compose -f docker-compose.yml -f docker-compose.airflow.yml logs --tail=100
 ```
 
-### 5.6 Run the Dashboard
-
-Run the Streamlit dashboard locally.
+Check Streamlit logs:
 
 ```bash
-streamlit run dashboard/app.py
+docker compose -f docker-compose.yml -f docker-compose.airflow.yml logs --tail=100 streamlit
+```
+
+Check Airflow logs:
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.airflow.yml logs --tail=100 airflow-webserver
+```
+
+### 5.6 Restart Services
+
+Restart all services.
+
+```bash
+docker compose -f docker-compose.yml -f docker-compose.airflow.yml up -d
 ```
 
 ### 5.7 Stop Docker Services
 
+Stop and remove containers and networks.
+
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.airflow.yml down
 ```
+
+This command preserves PostgreSQL data volumes.
+
+**Note:** Do not use `docker compose down -v` unless you intend to delete persistent database volumes.
+
 
 ## 6. Data Model
 
