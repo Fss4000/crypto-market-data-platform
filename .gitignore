@@ -23,3 +23,12 @@ webserver_config.py
 # OS
 .DS_Store
 Thumbs.db
+
+# Test and coverage
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Temporary files
+*.log
+*.tmp
