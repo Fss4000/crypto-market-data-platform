@@ -193,6 +193,7 @@ def validate_staging():
                    OR trade_price <= 0
                    OR trade_volume IS NULL
                    OR trade_volume <= 0
+                   OR ask_bid IS NULL
                    OR ask_bid NOT IN ('BID', 'ASK')
             """)
 
