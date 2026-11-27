@@ -4,6 +4,8 @@ An end-to-end cryptocurrency market data engineering platform built with the Upb
 
 This project collects real-time cryptocurrency trade events through the Upbit WebSocket API and periodically retrieves candle data through the REST API. The collected data is stored in PostgreSQL, processed through an Airflow-managed ETL pipeline, and transformed into 1-minute and 5-minute OHLCV marts.
 
+The platform uses an asynchronous Producer-Queue-Consumer architecture for real-time trade ingestion, providing database write isolation, retry handling, and graceful shutdown.
+
 REST candle data is also used to reconcile MART data, helping correct missing or inconsistent candle values.
 
 ## 1. Architecture
@@ -19,14 +21,21 @@ The platform consists of two data collection pipelines and an ETL workflow.
                WebSocket API          REST API
                       |                  |
                       v                  v
-              WebSocket Collector   REST Collector
-                      |                  |
-                      v                  v
-              raw_crypto_trade     raw_upbit_candle
-                      |                  |
-                      |                  |
-                      v                  v
-                 PostgreSQL Database
+              WebSocket Producer    REST Collector
+                      |
+                      v
+               asyncio.Queue
+                (maxsize=10000)
+                      |
+                      v
+                DB Consumer
+                      |
+                      v
+               raw_crypto_trade
+                      |
+                      |
+                      v
+                 PostgreSQL
                       |
                       v
                  Apache Airflow
@@ -51,17 +60,28 @@ The platform consists of two data collection pipelines and an ETL workflow.
 
 | Component | Responsibility |
 |---|---|
-| WebSocket Collector | Collects real-time trade events |
+| WebSocket Producer | Receives real-time trade events from Upbit |
+| asyncio.Queue | Buffers trade events between the Producer and Consumer |
+| DB Consumer | Processes queued events and persists them to PostgreSQL |
 | REST Collector | Retrieves 1-minute and 5-minute candle data |
 | PostgreSQL | Stores RAW, STAGING, MART, and control data |
 | Apache Airflow | Schedules and orchestrates ETL workflows |
 | REST Reconciliation | Corrects MART candle data using REST data |
 | Streamlit | Visualizes processed market data |
 
-### Data Flow
+### Real-Time Data Flow
 
-1. WebSocket and REST collectors retrieve market data from Upbit.
-2. Raw trade events and REST candle data are stored in PostgreSQL.
+1. The WebSocket Producer connects to the Upbit WebSocket API.
+2. Incoming trade events are parsed and transformed into the database input format.
+3. The Producer places processed events into an asynchronous queue.
+4. The DB Consumer retrieves events from the queue and saves them to PostgreSQL.
+5. Database write failures trigger automatic retries with exponential backoff.
+6. Successfully persisted records are available for downstream ETL processing.
+
+### Batch Data Flow
+
+1. The REST Collector retrieves 1-minute and 5-minute candle data.
+2. Original REST responses are stored in `raw_upbit_candle`.
 3. Airflow processes trade data from RAW to STAGING.
 4. STAGING trade data is aggregated into 1-minute OHLCV MART data.
 5. The 1-minute MART data is aggregated into 5-minute MART data.
@@ -76,6 +96,7 @@ The platform consists of two data collection pipelines and an ETL workflow.
 | Data Source | Upbit WebSocket API, REST API |
 | Database | PostgreSQL 16 |
 | Data Processing | Python, SQL |
+| Asynchronous Processing | asyncio, asyncio.Queue |
 | Workflow Orchestration | Apache Airflow 2.10.5 |
 | Containerization | Docker, Docker Compose |
 | Database Access | SQLAlchemy, psycopg2 |
@@ -93,16 +114,38 @@ The platform consists of two data collection pipelines and an ETL workflow.
 - Supports KRW-BTC, KRW-ETH, and KRW-XRP markets.
 - Stores original API payloads in PostgreSQL JSONB.
 - Uses market code and sequential ID as the trade record key.
+- Separates WebSocket data reception from database persistence.
+- Uses an asynchronous Producer-Queue-Consumer architecture.
 - Implements database write retries with exponential backoff.
+- Implements WebSocket reconnection after connection failures.
 
-### 3.2 REST Candle Collection
+### 3.2 Asynchronous Queue Processing
+
+- Uses `asyncio.Queue` to decouple data ingestion from database writes.
+- Configures a maximum queue capacity of 10,000 events.
+- Allows the Producer to continue receiving data while the Consumer processes database writes.
+- Applies backpressure when the queue reaches its capacity.
+- Uses a separate asynchronous DB Worker to process queued events.
+- Tracks queue completion using `queue.task_done()` and `queue.join()`.
+
+### 3.3 Fault Tolerance and Graceful Shutdown
+
+- Retries database write failures with exponential backoff.
+- Increases retry intervals from 1 second up to a maximum of 30 seconds.
+- Keeps unprocessed events in the in-memory queue while database writes are being retried.
+- Detects Ctrl+C and signals the Producer to stop receiving new data.
+- Closes the WebSocket connection before draining the queue.
+- Waits for all queued events to finish processing.
+- Sends a sentinel value (`None`) to terminate the DB Worker gracefully.
+
+### 3.4 REST Candle Collection
 
 - Collects 1-minute and 5-minute candle data through the Upbit REST API.
 - Stores original REST responses in `raw_upbit_candle`.
 - Runs periodically every 10 minutes through Airflow.
 - Collects candle data for the supported KRW markets.
 
-### 3.3 Incremental ETL Pipeline
+### 3.5 Incremental ETL Pipeline
 
 - Transforms RAW trade data into STAGING data.
 - Uses per-market watermarks to track processing progress.
@@ -111,22 +154,23 @@ The platform consists of two data collection pipelines and an ETL workflow.
 - Aggregates trade data into 1-minute OHLCV MART data.
 - Aggregates 1-minute MART data into 5-minute OHLCV MART data.
 
-### 3.4 REST-Based Data Reconciliation
+### 3.6 REST-Based Data Reconciliation
 
 - Compares completed MART candles with Upbit REST candle data.
 - Inserts missing candles into MART tables.
 - Updates OHLCV values when differences are detected.
 - Records correction details in `candle_correction_log`.
 - Preserves existing trade counts when correcting candle values.
+- Allows REST-created candles to have a NULL `trade_count` when individual trade events are unavailable.
 
-### 3.5 Workflow Orchestration
+### 3.7 Workflow Orchestration
 
 - Uses Apache Airflow to manage ETL workflows.
 - Separates the main ETL pipeline from the REST candle collection pipeline.
 - Configures task retries and retry delays.
 - Triggers the main ETL pipeline after REST candle collection.
 
-### 3.6 Data Visualization
+### 3.8 Data Visualization
 
 - Provides an interactive Streamlit dashboard.
 - Displays candlestick charts and trading volume.
@@ -165,7 +209,9 @@ crypto-market-data-platform/
 │   │   └── upbit_rest.py
 │   │
 │   └── db/
-│       └── connection.py
+│       ├── connection.py
+│       ├── mapper.py
+│       └── repository.py
 │
 ├── .env.example
 ├── .gitignore
@@ -186,13 +232,12 @@ crypto-market-data-platform/
 | `plugins/` | Airflow plugin directory |
 | `sql/` | SQL scripts for table creation and ETL processing |
 | `src/collector/` | WebSocket and REST data collectors |
-| `src/db/` | Database connection configuration |
+| `src/db/` | Database connection, mapping, and repository logic |
 | `docker-compose.yml` | PostgreSQL service configuration |
-| `docker-compose.airflow.yml` | Airflow services configuration |
+| `docker-compose.airflow.yml` | Airflow and related services configuration |
 | `Dockerfile.airflow` | Custom Airflow image definition |
 | `requirements.txt` | Python dependencies |
 | `.env.example` | Example environment variables |
-
 
 ## 5. Run the Platform
 
@@ -218,8 +263,6 @@ docker compose -f docker-compose.yml -f docker-compose.airflow.yml up -d --build
 
 ### 5.3 Check Container Status
 
-Check whether all containers are running.
-
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.airflow.yml ps
 ```
@@ -232,7 +275,19 @@ docker compose -f docker-compose.yml -f docker-compose.airflow.yml ps
 | Streamlit | http://localhost:8501 | Crypto market dashboard |
 | PostgreSQL | localhost:5432 | Market data storage |
 
-### 5.5 View Container Logs
+### 5.5 Run the WebSocket Collector
+
+Run the real-time WebSocket collector from the project root.
+
+```bash
+python -m src.collector.upbit_ws
+```
+
+Press `Ctrl+C` to initiate graceful shutdown.
+
+The collector stops receiving new events, closes the WebSocket connection, drains the remaining queue, and terminates the DB Worker.
+
+### 5.6 View Container Logs
 
 Check logs for individual services.
 
@@ -252,15 +307,13 @@ Check Airflow logs:
 docker compose -f docker-compose.yml -f docker-compose.airflow.yml logs --tail=100 airflow-webserver
 ```
 
-### 5.6 Restart Services
-
-Restart all services.
+### 5.7 Restart Services
 
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.airflow.yml up -d
 ```
 
-### 5.7 Stop Docker Services
+### 5.8 Stop Docker Services
 
 Stop and remove containers and networks.
 
@@ -271,7 +324,6 @@ docker compose -f docker-compose.yml -f docker-compose.airflow.yml down
 This command preserves PostgreSQL data volumes.
 
 **Note:** Do not use `docker compose down -v` unless you intend to delete persistent database volumes.
-
 
 ## 6. Data Model
 
@@ -316,10 +368,26 @@ REST candle data is collected separately and used to reconcile the 1-minute and 
 - REST reconciliation only processes completed candles.
 - REST-created candles may have a NULL `trade_count` because individual trade events are not available from the candle API.
 
-## 7. Limitations
+## 7. Reliability and Limitations
+
+### Reliability Mechanisms
+
+| Mechanism | Implementation |
+|---|---|
+| Database retry | Exponential backoff, up to 30 seconds |
+| Queue buffering | In-memory `asyncio.Queue`, maximum 10,000 events |
+| Backpressure | Producer waits when the queue is full |
+| WebSocket recovery | Reconnection after connection errors |
+| Graceful shutdown | Ctrl+C event handling and WebSocket cleanup |
+| Queue completion | `queue.join()` and `queue.task_done()` |
+| Worker termination | Sentinel-based shutdown |
+
+### Limitations
 
 - The WebSocket collector depends on a stable network connection.
-- Trade events received during a prolonged database outage may be lost.
+- The queue is stored in memory and is not persistent across process restarts.
+- Trade events may be lost if the process terminates unexpectedly or the queue reaches capacity during a prolonged database outage.
+- Database retries continue until persistence succeeds or the process is terminated.
 - REST candle data can correct OHLCV values but cannot reconstruct individual trade events.
 - The `trade_count` value is NULL for candles created only from REST data because individual trade counts are unavailable.
 - The platform currently monitors three markets: KRW-BTC, KRW-ETH, and KRW-XRP.
@@ -337,6 +405,9 @@ REST candle data is collected separately and used to reconcile the 1-minute and 
 ## 9. Future Improvements
 
 - Expand data collection to additional cryptocurrency markets.
+- Introduce Kafka as a distributed message broker to replace the in-memory queue.
+- Decouple data ingestion and database persistence across independent services.
+- Implement persistent event buffering and replay capabilities.
 - Improve WebSocket reconnection and data recovery mechanisms.
 - Add automated data quality monitoring and alerting.
 - Extend the dashboard with additional market indicators and analysis.
