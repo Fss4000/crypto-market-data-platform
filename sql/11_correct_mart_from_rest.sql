@@ -33,7 +33,8 @@ WHERE r.candle_unit = 1
       OR m.volume IS DISTINCT FROM r.candle_acc_trade_volume
   );
 
--- 1분봉: 신규 데이터 이력 저장
+
+-- 신규 1분봉 이력 저장
 INSERT INTO candle_correction_log (
     market_code, candle_unit, candle_time,
     new_open, new_high, new_low, new_close, new_volume,
@@ -87,7 +88,8 @@ WHERE r.candle_unit = 5
       OR m.volume IS DISTINCT FROM r.candle_acc_trade_volume
   );
 
--- 5분봉: 신규 데이터 이력 저장
+
+-- 신규 5분봉 이력 저장
 INSERT INTO candle_correction_log (
     market_code, candle_unit, candle_time,
     new_open, new_high, new_low, new_close, new_volume,
@@ -110,13 +112,21 @@ WHERE r.candle_unit = 5
 
 
 -- =====================================================
--- 3. 1분봉 MART INSERT / UPDATE
+-- 3. 1분봉 MART REST INSERT / UPDATE
 -- =====================================================
 
 INSERT INTO mart_crypto_ohlcv_1m (
-    market_code, candle_time,
-    open, high, low, close, volume,
-    trade_count
+    market_code,
+    candle_time,
+    open,
+    high,
+    low,
+    close,
+    volume,
+    trade_count,
+    data_source,
+    created_at,
+    updated_at
 )
 SELECT
     market_code,
@@ -126,7 +136,10 @@ SELECT
     low_price,
     trade_price,
     candle_acc_trade_volume,
-    NULL
+    NULL,
+    'REST',
+    NOW(),
+    NOW()
 FROM raw_upbit_candle
 WHERE candle_unit = 1
   AND candle_time + INTERVAL '1 minute' <= NOW()
@@ -138,23 +151,35 @@ DO UPDATE SET
     low = EXCLUDED.low,
     close = EXCLUDED.close,
     volume = EXCLUDED.volume,
+    trade_count = NULL,
+    data_source = 'REST',
     updated_at = NOW()
 WHERE
     mart_crypto_ohlcv_1m.open IS DISTINCT FROM EXCLUDED.open
     OR mart_crypto_ohlcv_1m.high IS DISTINCT FROM EXCLUDED.high
     OR mart_crypto_ohlcv_1m.low IS DISTINCT FROM EXCLUDED.low
     OR mart_crypto_ohlcv_1m.close IS DISTINCT FROM EXCLUDED.close
-    OR mart_crypto_ohlcv_1m.volume IS DISTINCT FROM EXCLUDED.volume;
+    OR mart_crypto_ohlcv_1m.volume IS DISTINCT FROM EXCLUDED.volume
+    OR mart_crypto_ohlcv_1m.trade_count IS NOT NULL
+    OR mart_crypto_ohlcv_1m.data_source IS DISTINCT FROM 'REST';
 
 
 -- =====================================================
--- 4. 5분봉 MART INSERT / UPDATE
+-- 4. 5분봉 MART REST INSERT / UPDATE
 -- =====================================================
 
 INSERT INTO mart_crypto_ohlcv_5m (
-    market_code, candle_time,
-    open, high, low, close, volume,
-    trade_count
+    market_code,
+    candle_time,
+    open,
+    high,
+    low,
+    close,
+    volume,
+    trade_count,
+    data_source,
+    created_at,
+    updated_at
 )
 SELECT
     market_code,
@@ -164,7 +189,10 @@ SELECT
     low_price,
     trade_price,
     candle_acc_trade_volume,
-    NULL
+    NULL,
+    'REST',
+    NOW(),
+    NOW()
 FROM raw_upbit_candle
 WHERE candle_unit = 5
   AND candle_time + INTERVAL '5 minutes' <= NOW()
@@ -176,12 +204,17 @@ DO UPDATE SET
     low = EXCLUDED.low,
     close = EXCLUDED.close,
     volume = EXCLUDED.volume,
+    trade_count = NULL,
+    data_source = 'REST',
     updated_at = NOW()
 WHERE
     mart_crypto_ohlcv_5m.open IS DISTINCT FROM EXCLUDED.open
     OR mart_crypto_ohlcv_5m.high IS DISTINCT FROM EXCLUDED.high
     OR mart_crypto_ohlcv_5m.low IS DISTINCT FROM EXCLUDED.low
     OR mart_crypto_ohlcv_5m.close IS DISTINCT FROM EXCLUDED.close
-    OR mart_crypto_ohlcv_5m.volume IS DISTINCT FROM EXCLUDED.volume;
+    OR mart_crypto_ohlcv_5m.volume IS DISTINCT FROM EXCLUDED.volume
+    OR mart_crypto_ohlcv_5m.trade_count IS NOT NULL
+    OR mart_crypto_ohlcv_5m.data_source IS DISTINCT FROM 'REST';
+
 
 COMMIT;

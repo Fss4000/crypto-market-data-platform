@@ -1,3 +1,4 @@
+
 INSERT INTO mart_crypto_ohlcv_5m (
     market_code,
     candle_time,
@@ -7,6 +8,7 @@ INSERT INTO mart_crypto_ohlcv_5m (
     close,
     volume,
     trade_count,
+    data_source,
     created_at,
     updated_at
 )
@@ -25,7 +27,24 @@ SELECT
     (ARRAY_AGG(close ORDER BY candle_time DESC))[1] AS close,
 
     SUM(volume) AS volume,
-    SUM(trade_count) AS trade_count,
+
+    -- 1분봉 중 하나라도 체결 건수를 모르면 NULL
+    CASE
+        WHEN COUNT(trade_count) = COUNT(*)
+        THEN SUM(trade_count)
+        ELSE NULL
+    END AS trade_count,
+
+    -- 1분봉 데이터 출처를 기반으로 5분봉 출처 결정
+    CASE
+        WHEN BOOL_AND(data_source = 'WEBSOCKET')
+            THEN 'WEBSOCKET'
+        WHEN BOOL_AND(data_source = 'REST')
+            THEN 'REST'
+        WHEN BOOL_OR(data_source = 'LEGACY')
+            THEN 'LEGACY'
+        ELSE 'REST, WEBSOCKET'
+    END AS data_source,
 
     NOW(),
     NOW()
@@ -48,4 +67,8 @@ DO UPDATE SET
     close = EXCLUDED.close,
     volume = EXCLUDED.volume,
     trade_count = EXCLUDED.trade_count,
-    updated_at = NOW();
+    data_source = EXCLUDED.data_source,
+    updated_at = NOW()
+
+-- REST로 직접 보정된 5분봉은 보호
+WHERE mart_crypto_ohlcv_5m.data_source != 'REST';
