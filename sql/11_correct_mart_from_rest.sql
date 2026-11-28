@@ -31,6 +31,38 @@ WHERE r.candle_unit = 1
       OR m.low IS DISTINCT FROM r.low_price
       OR m.close IS DISTINCT FROM r.trade_price
       OR m.volume IS DISTINCT FROM r.candle_acc_trade_volume
+  )
+    -- 중복 방지 조건
+  AND NOT EXISTS (
+      SELECT 1
+      FROM candle_correction_log l
+      WHERE l.market_code = r.market_code
+        AND l.candle_unit = 1
+        AND l.candle_time = r.candle_time
+        AND l.correction_reason = 'REST_VALUE_CORRECTION'
+        AND ROW(
+            l.old_open,
+            l.old_high,
+            l.old_low,
+            l.old_close,
+            l.old_volume,
+            l.new_open,
+            l.new_high,
+            l.new_low,
+            l.new_close,
+            l.new_volume
+        ) IS NOT DISTINCT FROM ROW(
+            m.open,
+            m.high,
+            m.low,
+            m.close,
+            m.volume,
+            r.opening_price,
+            r.high_price,
+            r.low_price,
+            r.trade_price,
+            r.candle_acc_trade_volume
+        )
   );
 
 
@@ -53,7 +85,40 @@ LEFT JOIN mart_crypto_ohlcv_1m m
     AND r.candle_time = m.candle_time
 WHERE r.candle_unit = 1
   AND r.candle_time + INTERVAL '1 minute' <= NOW()
-  AND m.market_code IS NULL;
+  AND m.market_code IS NULL
+  --중복 방지 조건
+    AND NOT EXISTS (
+      SELECT 1
+      FROM candle_correction_log l
+      WHERE l.market_code = r.market_code
+        AND l.candle_unit = 1
+        AND l.candle_time = r.candle_time
+        AND l.correction_reason = 'REST_NEW_CANDLE'
+
+        AND ROW(
+            l.old_open,
+            l.old_high,
+            l.old_low,
+            l.old_close,
+            l.old_volume,
+            l.new_open,
+            l.new_high,
+            l.new_low,
+            l.new_close,
+            l.new_volume
+        ) IS NOT DISTINCT FROM ROW(
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            r.opening_price,
+            r.high_price,
+            r.low_price,
+            r.trade_price,
+            r.candle_acc_trade_volume
+        )
+  );
 
 
 -- =====================================================
@@ -86,6 +151,39 @@ WHERE r.candle_unit = 5
       OR m.low IS DISTINCT FROM r.low_price
       OR m.close IS DISTINCT FROM r.trade_price
       OR m.volume IS DISTINCT FROM r.candle_acc_trade_volume
+  )
+  --중복 방지 조건
+  AND NOT EXISTS (
+      SELECT 1
+      FROM candle_correction_log l
+      WHERE l.market_code = r.market_code
+        AND l.candle_unit = 5
+        AND l.candle_time = r.candle_time
+        AND l.correction_reason = 'REST_VALUE_CORRECTION'
+
+        AND ROW(
+            l.old_open,
+            l.old_high,
+            l.old_low,
+            l.old_close,
+            l.old_volume,
+            l.new_open,
+            l.new_high,
+            l.new_low,
+            l.new_close,
+            l.new_volume
+        ) IS NOT DISTINCT FROM ROW(
+            m.open,
+            m.high,
+            m.low,
+            m.close,
+            m.volume,
+            r.opening_price,
+            r.high_price,
+            r.low_price,
+            r.trade_price,
+            r.candle_acc_trade_volume
+        )
   );
 
 
@@ -108,7 +206,40 @@ LEFT JOIN mart_crypto_ohlcv_5m m
     AND r.candle_time = m.candle_time
 WHERE r.candle_unit = 5
   AND r.candle_time + INTERVAL '5 minutes' <= NOW()
-  AND m.market_code IS NULL;
+  AND m.market_code IS NULL
+    --중복 방지 조건
+  AND NOT EXISTS (
+      SELECT 1
+      FROM candle_correction_log l
+      WHERE l.market_code = r.market_code
+        AND l.candle_unit = 5
+        AND l.candle_time = r.candle_time
+        AND l.correction_reason = 'REST_NEW_CANDLE'
+
+        AND ROW(
+            l.old_open,
+            l.old_high,
+            l.old_low,
+            l.old_close,
+            l.old_volume,
+            l.new_open,
+            l.new_high,
+            l.new_low,
+            l.new_close,
+            l.new_volume
+        ) IS NOT DISTINCT FROM ROW(
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            NULL,
+            r.opening_price,
+            r.high_price,
+            r.low_price,
+            r.trade_price,
+            r.candle_acc_trade_volume
+        )
+  );
 
 
 -- =====================================================
@@ -196,7 +327,6 @@ SELECT
 FROM raw_upbit_candle
 WHERE candle_unit = 5
   AND candle_time + INTERVAL '5 minutes' <= NOW()
-
 ON CONFLICT (market_code, candle_time)
 DO UPDATE SET
     open = EXCLUDED.open,
