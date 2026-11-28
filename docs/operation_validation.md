@@ -114,12 +114,53 @@ REST candle validation rules:
 - OHLC values must satisfy the candle price constraints.
 - Candle volume must not be negative.
 
-## 8. Limitations
+## 8. Duplicate Correction Log Validation
+
+A duplicate prevention mechanism was implemented for REST candle correction history.
+
+Validation procedure:
+
+1. Add `NOT EXISTS` conditions to the four correction history INSERT statements.
+2. Execute the `crypto_rest_candle_pipeline` DAG.
+3. Check correction history records generated during the DAG run.
+4. Group records by market, candle interval, candle time, correction reason, and old/new OHLCV values.
+5. Check for duplicate events.
+
+Validation results:
+
+- REST DAG execution: SUCCESS
+- New correction history records: Successfully inserted
+- Duplicate events detected in the validation run: 0
+- Existing historical correction records were preserved.
+
+The validation confirms that identical correction events are not repeatedly logged during sequential DAG executions.
+
+The current implementation uses SQL-level `NOT EXISTS` checks. It does not provide a database-level uniqueness guarantee against concurrent transactions.
+
+## 9. Latest MART Data Validation
+
+Validation snapshot (2026-11-28):
+
+| Candle Type | Data Source | Rows | NULL trade_count |
+|---|---|---:|---:|
+| 1-minute | REST | 8,459 | 8,459 |
+| 1-minute | WEBSOCKET | 30 | 0 |
+| 5-minute | REST | 2,334 | 2,334 |
+| 5-minute | WEBSOCKET | 14 | 0 |
+
+Validation confirmed:
+
+- REST and WebSocket MART records are maintained separately.
+- REST-created candles have NULL `trade_count` because individual trade counts are unavailable.
+- WebSocket-derived candles retain their trade counts.
+- REST MART data is protected from being overwritten by the WebSocket ETL pipeline.
+
+These counts represent a validation snapshot, not guaranteed current table counts.
+
+## 10. Limitations
 
 - The WebSocket collector does not use a durable message queue.
-- Prolonged WebSocket disconnections or database failures
-  may result in missing trade events.
+- Prolonged WebSocket disconnections or database failures may result in missing trade events.
 - REST reconciliation corrects candle-level OHLCV values only.
 - REST reconciliation does not reconstruct missing individual trades.
-- REST correction history may contain repeated entries
-  when the same difference is detected in subsequent runs.
+- Duplicate correction prevention uses `NOT EXISTS` checks and does not guarantee deduplication under concurrent transactions.
