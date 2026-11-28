@@ -58,7 +58,17 @@ GROUP BY
         candle_time,
         TIMESTAMPTZ '2000-01-01 00:00:00+00'
     )
-
+--중복되지않은 경계에 있는 1분봉이 5개 모두 존재하는지 확인
+HAVING
+    COUNT(*) = 5
+    AND COUNT(DISTINCT candle_time) = 5
+    AND BOOL_AND(
+        candle_time = DATE_BIN(
+            INTERVAL '1 minute',
+            candle_time,
+            TIMESTAMPTZ '2000-01-01 00:00:00+00'
+        )
+    )
 ON CONFLICT (market_code, candle_time)
 DO UPDATE SET
     open = EXCLUDED.open,
